@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -18,15 +18,27 @@ if TYPE_CHECKING:
     from zarr.core.array_spec import ArraySpec
     from zarr.core.buffer import Buffer
 
-try:
-    import cupy as cp
-except ImportError:  # pragma: no cover
-    cp = None
 
-try:
-    from nvidia import nvcomp
-except ImportError:  # pragma: no cover
-    nvcomp = None
+def _import_cupy() -> Any:
+    """Import CuPy on first use, so that `import zarr` never imports it."""
+    try:
+        import cupy as cp
+    except ImportError as e:  # pragma: no cover
+        raise ImportError(
+            "NvcompZstdCodec requires CuPy. Install it with `pip install 'zarr[cuda]'`."
+        ) from e
+    return cp
+
+
+def _import_nvcomp() -> Any:
+    """Import nvCOMP on first use, so that `import zarr` never imports it."""
+    try:
+        from nvidia import nvcomp
+    except ImportError as e:  # pragma: no cover
+        raise ImportError(
+            "NvcompZstdCodec requires nvCOMP. Install it with `pip install 'zarr[cuda]'`."
+        ) from e
+    return nvcomp
 
 
 def _parse_zstd_level(data: JSON) -> int:
@@ -45,6 +57,27 @@ def _parse_checksum(data: JSON) -> bool:
 
 @dataclass(frozen=True)
 class NvcompZstdCodec(BytesBytesCodec):
+    """Zstandard codec that encodes and decodes on the GPU with nvCOMP.
+
+    It is registered under the same `zstd` name as the CPU
+    [`ZstdCodec`][zarr.codecs.ZstdCodec] and reads and writes the same format.
+
+    Parameters
+    ----------
+    level : int
+        Kept in the array metadata only. nvCOMP does not expose a Zstandard
+        compression level, so this value does not affect encoding.
+    checksum : bool
+        Kept in the array metadata only. Chunks are encoded without a content
+        checksum regardless of this value, and checksums in chunks written by
+        other implementations are not relied upon when decoding.
+
+    Notes
+    -----
+    `level` and `checksum` are accepted so that arrays written with the CPU
+    codec can be opened with this one, and so that the metadata round-trips.
+    """
+
     is_fixed_size = True
 
     level: int = 0
@@ -71,7 +104,9 @@ class NvcompZstdCodec(BytesBytesCodec):
         }
 
     @cached_property
-    def _zstd_codec(self) -> nvcomp.Codec:
+    def _zstd_codec(self) -> Any:
+        cp = _import_cupy()
+        nvcomp = _import_nvcomp()
         device = cp.cuda.Device()  # Select the current default device
         stream = cp.cuda.get_current_stream()  # Use the current default stream
         # Note: this returns an array with dtype=np.dtype("int8")
@@ -85,17 +120,21 @@ class NvcompZstdCodec(BytesBytesCodec):
     def _convert_to_nvcomp_arrays(
         self,
         chunks_and_specs: Iterable[tuple[Buffer | None, ArraySpec]],
-    ) -> tuple[list[nvcomp.Array], list[int]]:
+    ) -> tuple[list[Any], list[int]]:
         none_indices = [i for i, (b, _) in enumerate(chunks_and_specs) if b is None]
         filtered_inputs = [b.as_array_like() for b, _ in chunks_and_specs if b is not None]
+        if not filtered_inputs:
+            # nvcomp.as_arrays raises on an empty list of sources
+            return [], none_indices
         # TODO: add CUDA stream here
-        return nvcomp.as_arrays(filtered_inputs), none_indices
+        return _import_nvcomp().as_arrays(filtered_inputs), none_indices
 
     def _convert_from_nvcomp_arrays(
         self,
-        arrays: Iterable[nvcomp.Array],
+        arrays: Iterable[Any],
         chunks_and_specs: Iterable[tuple[Buffer | None, ArraySpec]],
     ) -> Iterable[Buffer | None]:
+        cp = _import_cupy()
         result: list[Buffer | None] = []
 
         for a, (_, spec) in zip(arrays, chunks_and_specs, strict=True):
@@ -129,8 +168,12 @@ class NvcompZstdCodec(BytesBytesCodec):
 
         # Convert to nvcomp arrays
         filtered_inputs, none_indices = self._convert_to_nvcomp_arrays(chunks_and_specs)
+        if not filtered_inputs:
+            # Nothing to decode: every chunk is missing, or the batch is empty.
+            return [None] * len(chunks_and_specs)
 
-        outputs = self._zstd_codec.decode(filtered_inputs) if len(filtered_inputs) > 0 else []
+        cp = _import_cupy()
+        outputs = self._zstd_codec.decode(filtered_inputs)
 
         # Record event for synchronization
         event = cp.cuda.Event()
@@ -164,8 +207,12 @@ class NvcompZstdCodec(BytesBytesCodec):
 
         # Convert to nvcomp arrays
         filtered_inputs, none_indices = self._convert_to_nvcomp_arrays(chunks_and_specs)
+        if not filtered_inputs:
+            # Nothing to encode: every chunk is missing, or the batch is empty.
+            return [None] * len(chunks_and_specs)
 
-        outputs = self._zstd_codec.encode(filtered_inputs) if len(filtered_inputs) > 0 else []
+        cp = _import_cupy()
+        outputs = self._zstd_codec.encode(filtered_inputs)
 
         # Record event for synchronization
         event = cp.cuda.Event()
