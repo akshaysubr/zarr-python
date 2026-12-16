@@ -69,11 +69,11 @@ class Config(DConfig):  # type: ignore[misc]
             {
                 "buffer": "zarr.buffer.gpu.Buffer",
                 "ndbuffer": "zarr.buffer.gpu.NDBuffer",
-                "codecs": {"zstd": "zarr.codecs.cuda.NvcompZstdCodec"},
-                "codec_pipeline": {
-                    "path": "zarr.core.codec_pipeline.BatchedCodecPipeline",
-                    "batch_size": 65536,
-                },
+                # Dotted keys: a nested dict would replace the whole "codecs" and
+                # "codec_pipeline" tables, dropping every other entry in them.
+                "codecs.zstd": "zarr.codecs.cuda.NvcompZstdCodec",
+                "codec_pipeline.path": "zarr.core.codec_pipeline.BatchedCodecPipeline",
+                "codec_pipeline.batch_size": 65536,
             }
         )
 
