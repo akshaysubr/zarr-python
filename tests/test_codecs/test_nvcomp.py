@@ -118,7 +118,7 @@ def test_gpu_codec_compatibility(host_encode: bool) -> None:
 
 @gpu_test  # type: ignore[untyped-decorator,unused-ignore]
 def test_invalid_raises() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Value must be less than or equal to 22"):
         NvcompZstdCodec(level=100, checksum=False)
 
     with pytest.raises(TypeError):
