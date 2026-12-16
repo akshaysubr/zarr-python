@@ -78,7 +78,8 @@ class NvcompZstdCodec(BytesBytesCodec):
     codec can be opened with this one, and so that the metadata round-trips.
     """
 
-    is_fixed_size = True
+    # Zstd's encoded size is data-dependent.
+    is_fixed_size = False
 
     level: int = 0
     checksum: bool = False
