@@ -1,4 +1,6 @@
 import contextlib
+import subprocess
+import sys
 import typing
 from collections.abc import Iterator
 
@@ -10,6 +12,7 @@ from zarr.abc.store import Store
 from zarr.buffer.gpu import buffer_prototype
 from zarr.codecs import NvcompZstdCodec
 from zarr.core.array_spec import ArrayConfig, ArraySpec
+from zarr.core.buffer import default_buffer_prototype
 from zarr.storage import StorePath
 from zarr.testing.utils import gpu_test
 
@@ -118,7 +121,7 @@ def test_gpu_codec_compatibility(host_encode: bool) -> None:
 
 @gpu_test  # type: ignore[untyped-decorator,unused-ignore]
 def test_invalid_raises() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Value must be less than or equal to 22"):
         NvcompZstdCodec(level=100, checksum=False)
 
     with pytest.raises(TypeError):
@@ -130,6 +133,40 @@ def test_invalid_raises() -> None:
     # a nonzero level is accepted and preserved in metadata so that arrays
     # written by the CPU ZstdCodec can be read on the GPU
     assert NvcompZstdCodec(level=5, checksum=False).level == 5
+
+
+def test_is_fixed_size_false() -> None:
+    # Zstd's encoded size is data-dependent; claiming `is_fixed_size = True`
+    # would make callers that trust it (e.g. sharding's fast bulk-decode
+    # path) call `compute_encoded_size`, which raises `NotImplementedError`.
+    assert NvcompZstdCodec().is_fixed_size is False
+
+
+def test_import_zarr_does_not_import_gpu_libraries() -> None:
+    # cupy and nvcomp must only be imported when the codec is actually used.
+    code = (
+        "import sys, zarr, zarr.codecs.cuda; "
+        "assert 'cupy' not in sys.modules, 'cupy imported'; "
+        "assert 'nvidia.nvcomp' not in sys.modules, 'nvcomp imported'"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("method", ["encode", "decode"])
+@pytest.mark.parametrize("n_chunks", [0, 1, 3])
+async def test_nvcomp_zstd_no_chunks(method: str, n_chunks: int) -> None:
+    # A batch with no data (empty, or only missing chunks) must not reach nvcomp,
+    # which raises on an empty list of sources. This needs no GPU.
+    spec = ArraySpec(
+        shape=(10, 10),
+        dtype=zarr.core.dtype.Int32(),
+        fill_value=0,
+        config=ArrayConfig(order="C", write_empty_chunks=False),
+        prototype=default_buffer_prototype(),
+    )
+    codec = NvcompZstdCodec()
+    result = await getattr(codec, method)([(None, spec)] * n_chunks)
+    assert list(result) == [None] * n_chunks
 
 
 @gpu_test  # type: ignore[untyped-decorator,unused-ignore]

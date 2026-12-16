@@ -38,6 +38,11 @@ NumPy arrays.
 For supported codecs, data will be decoded using the GPU via the [nvcomp] library.
 See [runtime-configuration][config-runtime-configuration] for more. Issues and feature requests for NVIDIA nvCOMP can be reported on the nvcomp [issue tracker].
 
+The GPU Zstandard codec reads and writes the same format as the CPU codec. Its
+`level` and `checksum` settings are kept in the array metadata but do not affect
+encoding: nvCOMP does not expose a compression level, and chunks are written
+without a content checksum.
+
 `zarr.config.enable_gpu()` returns a [donfig](https://donfig.readthedocs.io/en/latest/)
 `ConfigSet`, which can be used as a context manager to enable GPU support for a
 limited scope:

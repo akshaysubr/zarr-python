@@ -1,5 +1,6 @@
 import inspect
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 from unittest import mock
@@ -481,6 +482,26 @@ def test_deprecated_config(key: str) -> None:
     data type category
     """
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match=re.escape(f"Configuration value {key!r} has been removed")
+    ):
         with zarr.config.set({key: "foo"}):
             pass
+
+
+def test_enable_gpu_preserves_other_config() -> None:
+    # enable_gpu() must only override the keys it names, not replace the whole
+    # "codecs" and "codec_pipeline" tables.
+    codecs_before = dict(config.get("codecs"))
+    pipeline_before = dict(config.get("codec_pipeline"))
+    with config.enable_gpu():
+        codecs = config.get("codecs")
+        pipeline = config.get("codec_pipeline")
+        assert codecs["zstd"] == "zarr.codecs.cuda.NvcompZstdCodec"
+        assert {k: v for k, v in codecs.items() if k != "zstd"} == {
+            k: v for k, v in codecs_before.items() if k != "zstd"
+        }
+        assert pipeline["batch_size"] == 65536
+        assert set(pipeline) == set(pipeline_before)
+    assert config.get("codecs") == codecs_before
+    assert config.get("codec_pipeline") == pipeline_before
